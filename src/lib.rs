@@ -56,7 +56,7 @@ mod sort;
 mod stats;
 
 pub use self::{
-    config::Config,
+    config::{Config, ConfigError},
     consts::*,
     language::{Language, LanguageType, Languages},
     sort::Sort,

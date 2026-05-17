@@ -247,13 +247,22 @@ impl Cli {
         let verbose = matches.get_count("verbose") as u64;
         let compact = matches.get_flag("compact");
         let types = matches.get_many("types").map(|e| {
-            e.flat_map(|x: &String| {
-                x.split(',')
-                    .map(str::parse::<LanguageType>)
-                    .filter_map(Result::ok)
-                    .collect::<Vec<_>>()
-            })
-            .collect()
+            let parsed: Vec<_> = e
+                .flat_map(|x: &String| x.split(','))
+                .map(|s| (s.to_string(), s.parse::<LanguageType>()))
+                .collect();
+
+            let invalid: Vec<_> = parsed
+                .iter()
+                .filter_map(|(raw, res)| if res.is_err() { Some(raw.as_str()) } else { None })
+                .collect();
+
+            if !invalid.is_empty() {
+                Self::print_invalid_language_types(&invalid);
+                process::exit(1);
+            }
+
+            parsed.into_iter().map(|(_, res)| res.unwrap()).collect()
         });
 
         let num_format_style = matches
@@ -323,6 +332,46 @@ impl Cli {
             Some(vs) => vs.map(|x| x.as_str()).collect(),
             None => vec!["."],
         }
+    }
+
+    /// Prints a consistent error message for invalid language types.
+    /// Used by both CLI argument parsing and config file parsing.
+    pub fn print_invalid_language_types(invalid: &[&str]) {
+        eprintln!(
+            "Error: Invalid language type{}:",
+            if invalid.len() > 1 { "s" } else { "" }
+        );
+        for name in invalid {
+            eprintln!("  - {}", name);
+        }
+        eprintln!(
+            "\nUse `tokei -l` to see all available languages, \
+             or check the spelling of the language name{} provided.",
+            if invalid.len() > 1 { "s" } else { "" }
+        );
+    }
+
+    /// Prints a consistent error message for config file parse failures.
+    pub fn print_config_parse_error(path: &std::path::Path, error: &toml::de::Error) {
+        eprintln!("Error: Failed to parse config file '{}':", path.display());
+        eprintln!("  {}", error);
+    }
+
+    /// Prints a consistent error message for invalid language types in config files.
+    pub fn print_config_invalid_language_types(path: &std::path::Path, invalid: &[String]) {
+        eprintln!(
+            "Error: Invalid language type{} in config file '{}':",
+            if invalid.len() > 1 { "s" } else { "" },
+            path.display()
+        );
+        for name in invalid {
+            eprintln!("  - {}", name);
+        }
+        eprintln!(
+            "\nUse `tokei -l` to see all available languages, \
+             or check the spelling of the language name{} provided.",
+            if invalid.len() > 1 { "s" } else { "" }
+        );
     }
 
     pub fn print_supported_languages() -> Result<(), Box<dyn std::error::Error>> {
