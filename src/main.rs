@@ -27,23 +27,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         Cli::print_supported_languages()?;
         process::exit(0);
     }
-
-    let config = match Config::from_config_files_checked() {
-        Ok(config) => cli.override_config(config),
-        Err(tokei::ConfigError::TomlParse { path, error }) => {
-            Cli::print_config_parse_error(&path, &error);
-            process::exit(1);
-        }
-        Err(tokei::ConfigError::InvalidLanguageTypes { path, invalid_types }) => {
-            Cli::print_config_invalid_language_types(&path, &invalid_types);
-            process::exit(1);
-        }
-    };
+    let config = cli.override_config(Config::from_config_files());
     let mut languages = Languages::new();
 
     if let Some(input) = cli.file_input() {
-        if !add_input(input, &mut languages) {
-            Cli::print_input_parse_failure(input);
+        if let Err(e) = add_input(input, &mut languages) {
+            Cli::print_input_parse_failure(input, &e);
             process::exit(1);
         }
     }
