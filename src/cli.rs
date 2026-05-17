@@ -10,7 +10,7 @@ use crate::{
         BLANKS_COLUMN_WIDTH, CODE_COLUMN_WIDTH, COMMENTS_COLUMN_WIDTH, LANGUAGE_COLUMN_WIDTH,
         LINES_COLUMN_WIDTH, PATH_COLUMN_WIDTH,
     },
-    input::{Format, InputError},
+    input::Format,
 };
 
 /// Used for sorting languages.
@@ -450,15 +450,11 @@ impl Cli {
         config
     }
 
-    pub fn print_input_parse_failure(input_filename: &str, error: &InputError) {
-        eprintln!("Error when processing input '{}': {}", input_filename, error);
+    pub fn print_input_parse_failure(input_filename: &str) {
+        eprintln!("Error:\n Failed to parse input file: {}", input_filename);
 
         let not_supported = Format::not_supported();
-        if not_supported.is_empty() {
-            return;
-        }
-
-        if matches!(error, InputError::AllFormatsFailed(_)) {
+        if !not_supported.is_empty() {
             eprintln!(
                 "
 This version of tokei was compiled without serialization support for the following formats:

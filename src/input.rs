@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, error::Error, fmt, io, str::FromStr};
+use std::{collections::BTreeMap, error::Error, str::FromStr};
 
 use tokei::{Language, LanguageType, Languages};
 
@@ -11,47 +11,6 @@ struct Output {
     languages: LanguageMap,
     #[serde(rename = "Total")]
     totals: Language,
-}
-
-#[derive(Debug)]
-pub enum InputError {
-    FileNotFound(String),
-    IoError(io::Error),
-    EmptyInput,
-    AllFormatsFailed(Vec<(&'static str, String)>),
-}
-
-impl fmt::Display for InputError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            InputError::FileNotFound(path) => {
-                write!(f, "File not found: '{}'", path)
-            }
-            InputError::IoError(e) => {
-                write!(f, "I/O error reading input: {}", e)
-            }
-            InputError::EmptyInput => {
-                write!(f, "Input is empty")
-            }
-            InputError::AllFormatsFailed(errors) => {
-                write!(f, "Failed to parse input as any supported format. ")?;
-                write!(f, "Attempted formats and errors:")?;
-                for (format, error) in errors {
-                    write!(f, "\n  - {}: {}", format, error)?;
-                }
-                Ok(())
-            }
-        }
-    }
-}
-
-impl Error for InputError {
-    fn source(&self) -> Option<&(dyn Error + 'static)> {
-        match self {
-            InputError::IoError(e) => Some(e),
-            _ => None,
-        }
-    }
 }
 
 macro_rules! supported_formats {
@@ -109,16 +68,13 @@ macro_rules! supported_formats {
                 ]
             }
 
-            pub fn parse(input: &str) -> Result<LanguageMap, InputError> {
+            pub fn parse(input: &str) -> Option<LanguageMap> {
                 if input.is_empty() {
-                    return Err(InputError::EmptyInput);
+                    return None
                 }
 
-                let mut errors: Vec<(&'static str, String)> = Vec::new();
-
-                match serde_json::from_str::<Output>(input) {
-                    Ok(Output { languages, .. }) => return Ok(languages),
-                    Err(e) => errors.push(("json", e.to_string())),
+                if let Ok(Output { languages, .. }) = serde_json::from_str::<Output>(input) {
+                    return Some(languages);
                 }
 
                 $(
@@ -127,14 +83,14 @@ macro_rules! supported_formats {
                     {
                         let parse = &{ $parse_kode };
 
-                        match parse(input) {
-                            Ok(Output { languages, .. }) => return Ok(languages),
-                            Err(e) => errors.push((stringify!($name), e.to_string())),
+                        if let Ok(Output { languages, .. }) = parse(input) {
+                            return Some(languages)
                         }
                     }
                 )+
 
-                Err(InputError::AllFormatsFailed(errors))
+                // Didn't match any of the compiled serialization formats
+                None
             }
 
             pub fn print(&self, languages: &Languages) -> Result<String, Box<dyn Error>> {
@@ -208,39 +164,43 @@ supported_formats!(
         serde_yaml::to_string,
 );
 
-pub fn add_input(input: &str, languages: &mut Languages) -> Result<(), InputError> {
+pub fn add_input(input: &str, languages: &mut Languages) -> bool {
     use std::fs::File;
     use std::io::Read;
 
-    let contents = if input == "stdin" {
-        let mut stdin = ::std::io::stdin();
-        let mut buffer = String::new();
+    let map = match File::open(input) {
+        Ok(mut file) => {
+            let contents = {
+                let mut contents = String::new();
+                file.read_to_string(&mut contents)
+                    .expect("Couldn't read file");
+                contents
+            };
 
-        stdin
-            .read_to_string(&mut buffer)
-            .map_err(InputError::IoError)?;
-        buffer
-    } else {
-        let mut file = File::open(input).map_err(|e| {
-            if e.kind() == io::ErrorKind::NotFound {
-                InputError::FileNotFound(input.to_string())
+            convert_input(&contents)
+        }
+        Err(_) => {
+            if input == "stdin" {
+                let mut stdin = ::std::io::stdin();
+                let mut buffer = String::new();
+
+                let _ = stdin.read_to_string(&mut buffer);
+                convert_input(&buffer)
             } else {
-                InputError::IoError(e)
+                convert_input(input)
             }
-        })?;
-
-        let mut contents = String::new();
-        file.read_to_string(&mut contents)
-            .map_err(InputError::IoError)?;
-        contents
+        }
     };
 
-    let map = convert_input(&contents)?;
-    *languages += map;
-    Ok(())
+    if let Some(map) = map {
+        *languages += map;
+        true
+    } else {
+        false
+    }
 }
 
-fn convert_input(contents: &str) -> Result<LanguageMap, InputError> {
+fn convert_input(contents: &str) -> Option<LanguageMap> {
     self::Format::parse(contents)
 }
 
@@ -251,7 +211,6 @@ mod tests {
     use strum::IntoEnumIterator;
     use tokei::Config;
 
-    use std::io::Write;
     use std::path::Path;
 
     #[test]
@@ -267,112 +226,8 @@ mod tests {
                 .print(&langs)
                 .unwrap_or_else(|_| panic!("Failed serializing variant: {:?}", variant));
             let deserialized = Format::parse(&serialized)
-                .unwrap_or_else(|e| panic!("Failed deserializing variant: {:?}, error: {}", variant, e));
+                .unwrap_or_else(|| panic!("Failed deserializing variant: {:?}", variant));
             assert_eq!(*langs, deserialized);
         }
-    }
-
-    #[test]
-    fn parse_empty_input_returns_empty_error() {
-        let result = Format::parse("");
-        assert!(matches!(result, Err(InputError::EmptyInput)));
-    }
-
-    #[test]
-    fn parse_corrupted_json_returns_all_formats_failed() {
-        let corrupted_json = "{invalid json content";
-        let result = Format::parse(corrupted_json);
-        
-        match result {
-            Err(InputError::AllFormatsFailed(errors)) => {
-                assert!(errors.iter().any(|(format, _)| *format == "json"));
-                let json_error = errors.iter().find(|(format, _)| *format == "json").unwrap();
-                assert!(!json_error.1.is_empty());
-            }
-            other => panic!("Expected AllFormatsFailed, got {:?}", other),
-        }
-    }
-
-    #[test]
-    fn parse_invalid_yaml_returns_all_formats_failed() {
-        let invalid_yaml = "not: valid: yaml: content:";
-        let result = Format::parse(invalid_yaml);
-        
-        match result {
-            Err(InputError::AllFormatsFailed(errors)) => {
-                assert!(!errors.is_empty());
-            }
-            other => panic!("Expected AllFormatsFailed, got {:?}", other),
-        }
-    }
-
-    #[test]
-    fn add_input_nonexistent_file_returns_file_not_found() {
-        let mut languages = Languages::new();
-        let result = add_input("/nonexistent/path/to/file.json", &mut languages);
-        
-        match result {
-            Err(InputError::FileNotFound(path)) => {
-                assert_eq!(path, "/nonexistent/path/to/file.json");
-            }
-            other => panic!("Expected FileNotFound, got {:?}", other),
-        }
-    }
-
-    #[test]
-    fn add_input_corrupted_file_returns_format_error() {
-        let mut temp_file = tempfile::NamedTempFile::new().expect("Failed to create temp file");
-        writeln!(temp_file, "{{invalid json}}").expect("Failed to write to temp file");
-        let temp_path = temp_file.path().to_str().unwrap();
-
-        let mut languages = Languages::new();
-        let result = add_input(temp_path, &mut languages);
-        
-        match result {
-            Err(InputError::AllFormatsFailed(errors)) => {
-                assert!(errors.iter().any(|(format, _)| *format == "json"));
-            }
-            other => panic!("Expected AllFormatsFailed, got {:?}", other),
-        }
-    }
-
-    #[test]
-    fn add_input_empty_file_returns_format_error_or_empty() {
-        let temp_file = tempfile::NamedTempFile::new().expect("Failed to create temp file");
-        let temp_path = temp_file.path().to_str().unwrap();
-
-        let mut languages = Languages::new();
-        let result = add_input(temp_path, &mut languages);
-        
-        match result {
-            Err(InputError::EmptyInput) => {}
-            Err(InputError::AllFormatsFailed(_)) => {}
-            other => panic!("Expected EmptyInput or AllFormatsFailed, got {:?}", other),
-        }
-    }
-
-    #[test]
-    fn input_error_display_contains_relevant_info() {
-        let not_found = InputError::FileNotFound("test.json".to_string());
-        assert!(format!("{}", not_found).contains("test.json"));
-        assert!(format!("{}", not_found).contains("not found"));
-
-        let empty = InputError::EmptyInput;
-        assert!(format!("{}", empty).contains("empty"));
-
-        let io_error = InputError::IoError(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied"));
-        assert!(format!("{}", io_error).contains("denied"));
-    }
-
-    #[test]
-    fn format_parse_valid_json_succeeds() {
-        let data_dir = Path::new("tests").join("data");
-        let mut langs = Languages::new();
-        langs.get_statistics(&[data_dir], &[], &Config::default());
-        
-        let json_output = Format::Json.print(&langs).expect("Failed to serialize");
-        
-        let parsed = Format::parse(&json_output).expect("Failed to parse valid JSON");
-        assert!(!parsed.is_empty());
     }
 }

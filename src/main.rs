@@ -11,7 +11,7 @@ use std::{error::Error, io, process};
 use tokei::{Config, Languages, Sort};
 
 use crate::{
-    cli::Cli,
+    cli::{Cli, Streaming},
     cli_utils::Printer,
     consts::{
         BLANKS_COLUMN_WIDTH, CODE_COLUMN_WIDTH, COMMENTS_COLUMN_WIDTH, FALLBACK_ROW_LEN,
@@ -31,8 +31,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut languages = Languages::new();
 
     if let Some(input) = cli.file_input() {
-        if let Err(e) = add_input(input, &mut languages) {
-            Cli::print_input_parse_failure(input, &e);
+        if !add_input(input, &mut languages) {
+            Cli::print_input_parse_failure(input);
             process::exit(1);
         }
     }
@@ -76,7 +76,30 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
 
     languages.get_statistics(&input, &cli.ignored_directories(), &config);
-    if config.for_each_fn.is_some() {
+
+    if let Some(streaming) = cli.streaming {
+        let total = languages.total();
+        match streaming {
+            Streaming::Simple => {
+                println!(
+                    "{:>LANGUAGE_COLUMN_WIDTH$} {:<PATH_COLUMN_WIDTH$} {:>LINES_COLUMN_WIDTH$} {:>CODE_COLUMN_WIDTH$} {:>COMMENTS_COLUMN_WIDTH$} {:>BLANKS_COLUMN_WIDTH$}",
+                    "Total",
+                    "",
+                    total.lines(),
+                    total.code,
+                    total.comments,
+                    total.blanks
+                );
+            }
+            Streaming::Json => {
+                println!("{}", serde_json::json!({"language": "Total", "stats": {
+                    "blanks": total.blanks,
+                    "code": total.code,
+                    "comments": total.comments,
+                    "lines": total.lines()
+                }}));
+            }
+        }
         process::exit(0);
     }
 
